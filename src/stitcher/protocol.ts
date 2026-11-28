@@ -67,7 +67,7 @@ export type WorkerResponse =
   | { type: 'full-tiles'; tiles: TilePreview[] }
   | { type: 'frame-done' }
   | { type: 'images-progress'; id: number; progress: ImageProgress }
-  | { type: 'erased'; id?: number; keys: string[]; strokes: number }
+  | { type: 'erased'; id?: number; keys: string[]; strokes: number; trimmed: boolean }
   | { type: 'images-done'; id: number; result: ImageStitchResult }
   /** `result` is null when there were no still frames to rebuild from. */
   | { type: 'rebuilt'; id: number; result: RebuildResult | null }

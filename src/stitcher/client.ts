@@ -9,7 +9,7 @@ export interface ClientEvents {
   fullTiles?: (tiles: TilePreview[]) => void
   mask?: (bitmap: ImageBitmap) => void
   streamEnded?: () => void
-  erased?: (keys: string[], strokes: number) => void
+  erased?: (keys: string[], strokes: number, trimmed: boolean) => void
   error?: (message: string) => void
 }
 
@@ -112,7 +112,7 @@ export class StitcherClient {
         this.imageProgress.get(msg.id)?.(msg.progress)
         break
       case 'erased':
-        this.events.erased?.(msg.keys, msg.strokes)
+        this.events.erased?.(msg.keys, msg.strokes, msg.trimmed)
         if (msg.id !== undefined) this.settle<void>(msg.id, undefined)
         break
       case 'images-done':

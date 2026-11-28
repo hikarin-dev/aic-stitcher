@@ -285,6 +285,7 @@ export default function App() {
               onNeedFullTiles={api.requestFullTiles}
               canErase={hasMap && !working && !(videoProgress !== null && api.videoPass === 'assemble')}
               eraseCount={api.eraseCount}
+              eraseTrimmed={api.eraseTrimmed}
               onErase={api.erase}
               onUndoErase={api.undoErase}
               onResetErase={api.resetErase}

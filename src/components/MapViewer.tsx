@@ -26,6 +26,7 @@ interface Props {
   onNeedFullTiles?: (keys: string[]) => void
   canErase: boolean
   eraseCount: number
+  eraseTrimmed: boolean
   onErase: (stroke: EraseStroke) => Promise<void>
   onUndoErase: () => void
   onResetErase: () => void
@@ -42,6 +43,11 @@ function shortcutLetter(e: KeyboardEvent): string {
   return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace('Key', '').toLowerCase()
 }
 
+function isShortcutBlocked(e: KeyboardEvent): boolean {
+  const typing = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')
+  return !!typing || !!document.querySelector('[role="dialog"]')
+}
+
 /** Pan/zoom canvas that draws the downscaled tile previews coming from the worker. */
 export function MapViewer({
   store,
@@ -51,6 +57,7 @@ export function MapViewer({
   onNeedFullTiles,
   canErase,
   eraseCount,
+  eraseTrimmed,
   onErase,
   onUndoErase,
   onResetErase,
@@ -225,6 +232,7 @@ export function MapViewer({
     if (!canvas) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      if (stroke.current) return
       const rect = canvas.getBoundingClientRect()
       const mx = e.clientX - rect.left - rect.width / 2
       const my = e.clientY - rect.top - rect.height / 2
@@ -253,8 +261,7 @@ export function MapViewer({
     if (!canErase) return
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || shortcutLetter(e) !== 'e') return
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (document.querySelector('[role="dialog"]')) return
+      if (isShortcutBlocked(e)) return
       e.preventDefault()
       setEraserOn((on) => !on)
       setMode('free')
@@ -263,18 +270,31 @@ export function MapViewer({
     return () => window.removeEventListener('keydown', onKey)
   }, [canErase])
 
+  const cancelStroke = useCallback(() => {
+    if (!stroke.current) return false
+    stroke.current = null
+    requestDraw()
+    return true
+  }, [requestDraw])
+
   useEffect(() => {
     if (!erasing) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setEraserOn(false)
-      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && shortcutLetter(e) === 'z') {
-        e.preventDefault()
-        onUndoErase()
-      }
+      const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && shortcutLetter(e) === 'z'
+      if ((!undo && e.key !== 'Escape') || isShortcutBlocked(e)) return
+      e.preventDefault()
+      if (cancelStroke()) return
+      if (undo) onUndoErase()
+      else setEraserOn(false)
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [erasing, onUndoErase])
+    window.addEventListener('blur', cancelStroke)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', cancelStroke)
+      cancelStroke()
+    }
+  }, [erasing, onUndoErase, cancelStroke])
 
   const toWorld = (e: PointerEvent<HTMLCanvasElement>): [number, number] => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -381,7 +401,6 @@ export function MapViewer({
           />
           {sizing && (
             <div
-              data-testid="brush-preview"
               className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-primary/35 shadow-[0_0_0_1px_black]"
               style={{ width: brushSize, height: brushSize }}
             />
@@ -411,8 +430,13 @@ export function MapViewer({
                 <RotateCcw /> Restore all
               </Button>
             </div>
+            {eraseTrimmed && (
+              <p role="status" className="font-medium">
+                Undo history is full. The oldest strokes can no longer be restored.
+              </p>
+            )}
             <p className="text-muted-foreground">
-              Drag to delete; the next stitch can rebuild it. Right-drag to move the map, scroll to zoom, press E to close.
+              Drag to delete; the next stitch can rebuild it. Right-drag to move the map, scroll to zoom, Esc cancels a stroke, press E to close.
             </p>
           </div>
         </>

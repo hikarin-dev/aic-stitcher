@@ -164,6 +164,7 @@ export function useStitcher() {
   const [rebuildProgress, setRebuildProgress] = useState(0)
   const [imageProgress, setImageProgress] = useState<ImageProgress | null>(null)
   const [eraseCount, setEraseCount] = useState(0)
+  const [eraseTrimmed, setEraseTrimmed] = useState(false)
 
   // Worker lifetime.
   useEffect(() => {
@@ -220,13 +221,14 @@ export function useStitcher() {
         }
         setTilesVersion((v) => v + 1)
       },
-      erased: (keys, strokes) => {
+      erased: (keys, strokes, trimmed) => {
         for (const k of keys) {
           store.full.get(k)?.bitmap.close()
           store.full.delete(k)
           store.stale.delete(k)
         }
         setEraseCount(strokes)
+        setEraseTrimmed(trimmed)
         setTilesVersion((v) => v + 1)
       },
       mask: (bitmap) =>
@@ -517,7 +519,11 @@ export function useStitcher() {
   const resetUiMask = useCallback(() => clientRef.current?.resetUiMask(), [])
 
   const erase = useCallback(async (stroke: EraseStroke): Promise<void> => {
-    await clientRef.current?.erase(stroke)
+    try {
+      await clientRef.current?.erase(stroke)
+    } catch (err) {
+      setError(`Erase failed: ${String(err)}`)
+    }
   }, [])
   const undoErase = useCallback(() => clientRef.current?.undoErase(), [])
   const resetErase = useCallback(() => clientRef.current?.resetErase(), [])
@@ -588,6 +594,7 @@ export function useStitcher() {
     rebuildProgress,
     imageProgress,
     eraseCount,
+    eraseTrimmed,
     erase,
     undoErase,
     resetErase,

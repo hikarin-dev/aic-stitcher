@@ -421,6 +421,10 @@ export class Mosaic {
     return this.history.count
   }
 
+  get eraseTrimmed(): boolean {
+    return this.history.trimmed
+  }
+
   get eraseRevision(): number {
     return this.history.revision
   }

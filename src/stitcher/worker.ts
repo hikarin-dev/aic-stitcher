@@ -432,7 +432,8 @@ async function postFullTiles(keys: Array<[number, number]>): Promise<void> {
 function postErased(tiles: Tile[], id?: number): void {
   postTiles(tiles)
   const keys = tiles.map((t) => `${t.tx},${t.ty}`)
-  post({ type: 'erased', id, keys, strokes: stitcher.mosaic.eraseCount })
+  const { eraseCount: strokes, eraseTrimmed: trimmed } = stitcher.mosaic
+  post({ type: 'erased', id, keys, strokes, trimmed })
 }
 
 function fillMapGaps(maxGap: number): void {
@@ -581,7 +582,11 @@ scope.onmessage = (event) => {
       postErased([])
       break
     case 'erase':
-      postErased(stitcher.mosaic.erase(msg.stroke), msg.id)
+      try {
+        postErased(stitcher.mosaic.erase(msg.stroke), msg.id)
+      } catch (err) {
+        post({ type: 'export-failed', id: msg.id, message: String(err) })
+      }
       break
     case 'erase-undo':
       postErased(stitcher.mosaic.undoErase())
