@@ -14,6 +14,7 @@ import { refineOffset, SampleSet, selectSamples, type RefineResult } from './ref
 import { Relocalizer } from './relocalize'
 import { KeyframeStore, PLAN_CELL, planPatches, type Keyframe, type PlanFrame } from './stills'
 import { StillHudVotes, UiMaskEstimator } from './uiMask'
+import type { ImageProgress } from './progress'
 
 export interface CropMargins {
   /** Fractions of the frame (0..0.45) cut from each side. */
@@ -1271,6 +1272,7 @@ export class Stitcher {
     // Of two stops at the same place, the one the camera rested at longer is the sharper.
     const plan = planPatches(frames.map((k) => this.planFrame(g, k.x, k.y, k.valid, k.fresh, Math.min(k.settled, 2))))
     this.rebuilding = { frames, order: plan.patches, seam: 0, bad: 0 }
+    this.mosaic.forgetErased()
     this.mosaic.prepareAssembly()
     return {
       stills: frames.length,
@@ -1345,7 +1347,7 @@ export class Stitcher {
    * what makes it possible to tell the HUD in the first. A map that also holds video
    * is only added to.
    */
-  stitchImages(images: StillImage[]): ImageStitchResult {
+  stitchImages(images: StillImage[], onProgress?: (progress: ImageProgress) => void): ImageStitchResult {
     const result: ImageStitchResult = { total: images.length, placed: 0, skipped: [], hudLearned: false }
     if (images.length === 0) return result
     const first = images[0]
@@ -1413,6 +1415,7 @@ export class Stitcher {
           ? fresh.filter((_, k) => k % Math.ceil(fresh.length / STILL_MASK_IMAGES) === 0)
           : ordered.slice(0, STILL_MASK_IMAGES)
     let guess: Uint8Array | null = null
+    onProgress?.({ stage: 'hud', done: 0, total: 1 })
     if (learnHud) {
       for (const m of subset) {
         rgba32ToLuma(m.rgba32, g.lum, W * H)
@@ -1461,11 +1464,15 @@ export class Stitcher {
       this.prepareStill(g, m.rgba32, placeable)
       this.compositeStill(g, scratch, m.rgba32, p.x, p.y, {})
     }
+    const reportLocated = () =>
+      onProgress?.({ stage: 'locate', done: fresh.filter((m) => m.pos).length, total: fresh.length })
+    reportLocated()
     for (const m of known) place(m, m.pos!)
     if (this.mosaic.isEmpty) {
       if (fresh.length > 0) place(fresh[0], { x: 0, y: 0 })
     } else if (!redraw) {
-      for (const m of fresh) {
+      for (const [i, m] of fresh.entries()) {
+        onProgress?.({ stage: 'locate', done: i, total: fresh.length })
         this.prepareStill(g, m.rgba32, matchable)
         const hit = this.locate(g, this.mosaic, true)
         if (!hit) continue
@@ -1492,6 +1499,7 @@ export class Stitcher {
         if (!hit) continue
         place(m, hit)
         progress = true
+        reportLocated()
       }
     }
 
@@ -1532,7 +1540,8 @@ export class Stitcher {
     // as well as a video frame matches the map; one that was only the best of a bad
     // lot does not, and is taken out again.
     let rejected = 0
-    for (const m of fresh) {
+    for (const [i, m] of fresh.entries()) {
+      onProgress?.({ stage: 'check', done: i, total: fresh.length })
       const pm = m.pos
       if (!pm || anchored.has(m)) continue
       const placedCount = members.filter((o) => o.pos).length
@@ -1580,6 +1589,7 @@ export class Stitcher {
     // ---- 3. draw them, largest contribution first
     const placed = fresh.filter((m) => m.pos)
     const drawn = redraw ? members.filter((m) => m.pos) : placed
+    this.mosaic.forgetErased()
     if (redraw) {
       this.mosaic.clear()
       this.keyframes.clear()
@@ -1589,6 +1599,10 @@ export class Stitcher {
     // Screenshots all have the same usable area: work it out once.
     const usable = this.planFrame(g, 0, 0, valid, null, 1)
     const plan = planPatches(drawn.map((m) => ({ ...usable, x: m.pos!.x, y: m.pos!.y })))
+    const steps = plan.patches.length + plan.fillers.length + drawn.length
+    let step = 0
+    const reportDrawn = () => onProgress?.({ stage: 'draw', done: step++, total: steps })
+    reportDrawn()
     const draw = (m: Member, mode: 'join' | 'fill') => {
       const p = m.pos!
       this.prepareStill(g, m.rgba32, valid)
@@ -1605,12 +1619,19 @@ export class Stitcher {
         key: null,
       })
     }
-    for (const k of plan.patches) draw(drawn[k], 'join')
-    for (const k of plan.fillers) draw(drawn[k], 'fill')
+    for (const k of plan.patches) {
+      draw(drawn[k], 'join')
+      reportDrawn()
+    }
+    for (const k of plan.fillers) {
+      draw(drawn[k], 'fill')
+      reportDrawn()
+    }
     // Last resort: where the only pictures there are of a spot have HUD over it, show
     // that rather than a hole. It is stored with next to no quality, so it shows up as
     // low confidence and anything better replaces it.
     for (const m of drawn) {
+      reportDrawn()
       const p = m.pos!
       this.prepareStill(g, m.rgba32, null)
       if (this.mosaic.countMissing(p.x, p.y, W, H, g.q) < MIN_MISSING) continue
