@@ -585,7 +585,7 @@ scope.onmessage = (event) => {
       try {
         postErased(stitcher.mosaic.erase(msg.stroke), msg.id)
       } catch (err) {
-        post({ type: 'export-failed', id: msg.id, message: String(err) })
+        post({ type: 'export-failed', id: msg.id, message: err instanceof Error ? err.message : String(err) })
       }
       break
     case 'erase-undo':

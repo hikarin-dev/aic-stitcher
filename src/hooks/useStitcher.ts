@@ -522,7 +522,7 @@ export function useStitcher() {
     try {
       await clientRef.current?.erase(stroke)
     } catch (err) {
-      setError(`Erase failed: ${String(err)}`)
+      setError(`Erase failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }, [])
   const undoErase = useCallback(() => clientRef.current?.undoErase(), [])

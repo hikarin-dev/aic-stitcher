@@ -13,6 +13,7 @@ type Coverage = Map<Tile, number[]>
 
 interface Patch {
   tile: Tile
+  /** Covered pixels, with everything they held so undo can put it back. */
   index: Uint32Array
   raw32: Uint32Array
   shade: Uint16Array
@@ -20,37 +21,63 @@ interface Patch {
   q: Uint8Array
   n: Uint8Array
   erased: Uint8Array
+  /** Empty pixels that were not erased yet: only their erased flag changes. */
+  blank: Uint32Array
+}
+
+interface PixelCount {
+  covered: number
+  blank: number
 }
 
 const LAYERS = ['raw32', 'shade', 'lum', 'q', 'n'] as const
 const BYTES_PER_PIXEL = 14
+const BYTES_PER_BLANK = 4
 const MAX_HISTORY_BYTES = 256 * 1024 * 1024
 const MAX_RADIUS = 10_000
 const MAX_COORDINATE = 1_000_000
 
+export const STROKE_TOO_LARGE = 'That stroke covers too much of the map to undo. Zoom in or use a smaller brush.'
+
 export class EraseHistory {
   private steps: Patch[][] = []
   private bytes = 0
+  private readonly maxBytes: number
   revision = 0
   trimmed = false
+
+  constructor(maxBytes = MAX_HISTORY_BYTES) {
+    this.maxBytes = maxBytes
+  }
 
   get count(): number {
     return this.steps.length
   }
 
+  /** Memory the undo history holds. */
+  get size(): number {
+    return this.bytes
+  }
+
+  /** Throws (with STROKE_TOO_LARGE) for a stroke whose undo data alone would not fit the history. */
   erase(stroke: EraseStroke, tileAt: TileLookup): Tile[] {
     if (!isValid(stroke)) return []
+    const covered = [...rasterize(stroke, tileAt)]
+    // Counted before anything is allocated, so an oversized stroke costs nothing.
+    const counts = covered.map(([tile, ranges]) => countPixels(tile, ranges))
+    const bytes = counts.reduce((total, c) => total + c.covered * BYTES_PER_PIXEL + c.blank * BYTES_PER_BLANK, 0)
+    if (bytes > this.maxBytes) throw new Error(STROKE_TOO_LARGE)
     const step: Patch[] = []
-    for (const [tile, ranges] of rasterize(stroke, tileAt)) {
-      const patch = capture(tile, ranges)
+    covered.forEach(([tile, ranges], k) => {
+      const patch = capture(tile, ranges, counts[k])
       if (patch) step.push(patch)
-    }
+    })
     if (step.length === 0) return []
     this.steps.push(step)
     this.bytes += sizeOf(step)
     this.revision++
     step.forEach(clear)
-    while (this.steps.length > 1 && this.bytes > MAX_HISTORY_BYTES) {
+    while (this.steps.length > 1 && this.bytes > this.maxBytes) {
       this.bytes -= sizeOf(this.steps.shift()!)
       this.trimmed = true
     }
@@ -92,54 +119,85 @@ function isValid({ points, radius }: EraseStroke): boolean {
 }
 
 function sizeOf(step: Patch[]): number {
-  return step.reduce((total, patch) => total + patch.index.length * BYTES_PER_PIXEL, 0)
+  return step.reduce(
+    (total, patch) => total + patch.index.length * BYTES_PER_PIXEL + patch.blank.length * BYTES_PER_BLANK,
+    0,
+  )
 }
 
-function capture(tile: Tile, ranges: number[]): Patch | null {
-  const erased = (tile.erased ??= new Uint8Array(TILE_SIZE * TILE_SIZE))
-  const forEachPending = (visit: (i: number) => void) => {
-    for (let r = 0; r < ranges.length; r += 2) {
-      for (let i = ranges[r]; i < ranges[r + 1]; i++) if (tile.q[i] !== 0 || !erased[i]) visit(i)
+/**
+ * Visits the pixels of `ranges` a stroke changes: covered ones, and empty ones not
+ * erased yet. Empty pixels already erased stay as they are.
+ */
+function forEachPixel(tile: Tile, ranges: number[], covered: (i: number) => void, blank: (i: number) => void): void {
+  const { q, erased } = tile
+  for (let r = 0; r < ranges.length; r += 2) {
+    for (let i = ranges[r]; i < ranges[r + 1]; i++) {
+      if (q[i] !== 0) covered(i)
+      else if (!erased?.[i]) blank(i)
     }
   }
-  let count = 0
-  forEachPending(() => count++)
-  if (count === 0) return null
-  const index = new Uint32Array(count)
-  let next = 0
-  forEachPending((i) => (index[next++] = i))
+}
+
+function countPixels(tile: Tile, ranges: number[]): PixelCount {
+  const count: PixelCount = { covered: 0, blank: 0 }
+  forEachPixel(
+    tile,
+    ranges,
+    () => count.covered++,
+    () => count.blank++,
+  )
+  return count
+}
+
+function capture(tile: Tile, ranges: number[], count: PixelCount): Patch | null {
+  if (count.covered === 0 && count.blank === 0) return null
+  const erased = (tile.erased ??= new Uint8Array(TILE_SIZE * TILE_SIZE))
+  const n = count.covered
   const patch: Patch = {
     tile,
-    index,
-    raw32: new Uint32Array(count),
-    shade: new Uint16Array(count),
-    lum: new Uint8Array(count),
-    q: new Uint8Array(count),
-    n: new Uint8Array(count),
-    erased: new Uint8Array(count),
+    index: new Uint32Array(n),
+    raw32: new Uint32Array(n),
+    shade: new Uint16Array(n),
+    lum: new Uint8Array(n),
+    q: new Uint8Array(n),
+    n: new Uint8Array(n),
+    erased: new Uint8Array(n),
+    blank: new Uint32Array(count.blank),
   }
-  for (let k = 0; k < count; k++) {
-    const i = index[k]
-    patch.raw32[k] = tile.raw32[i]
-    patch.shade[k] = tile.shade[i]
-    patch.lum[k] = tile.lum[i]
-    patch.q[k] = tile.q[i]
-    patch.n[k] = tile.n[i]
-    patch.erased[k] = erased[i]
-  }
+  let k = 0
+  let b = 0
+  forEachPixel(
+    tile,
+    ranges,
+    (i) => {
+      patch.index[k] = i
+      patch.raw32[k] = tile.raw32[i]
+      patch.shade[k] = tile.shade[i]
+      patch.lum[k] = tile.lum[i]
+      patch.q[k] = tile.q[i]
+      patch.n[k] = tile.n[i]
+      patch.erased[k] = erased[i]
+      k++
+    },
+    (i) => (patch.blank[b++] = i),
+  )
   return patch
 }
 
-function clear({ tile, index }: Patch): void {
+function clear({ tile, index, blank }: Patch): void {
   for (const layer of LAYERS) for (const i of index) tile[layer][i] = 0
   for (const i of index) tile.erased![i] = 1
+  for (const i of blank) tile.erased![i] = 1
 }
 
 function restore(patch: Patch): void {
-  const { tile, index } = patch
+  const { tile, index, blank } = patch
+  const { erased } = tile
+  if (erased) for (const i of blank) erased[i] = 0
   for (let k = 0; k < index.length; k++) {
     const i = index[k]
-    if (tile.erased) tile.erased[i] = patch.erased[k]
+    if (erased) erased[i] = patch.erased[k]
     if (tile.q[i] !== 0) continue
     for (const layer of LAYERS) tile[layer][i] = patch[layer][k]
   }
