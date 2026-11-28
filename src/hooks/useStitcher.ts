@@ -9,7 +9,9 @@ import {
   syntheticStream,
 } from '@/stitcher/capture'
 import { StitcherClient, type ExportPreview, type ExportResult } from '@/stitcher/client'
+import type { EraseStroke } from '@/stitcher/erase'
 import { CONF_SIZE, SHARP_Q, WEAK_Q } from '@/stitcher/mosaic'
+import type { ImageProgress } from '@/stitcher/progress'
 import type { WorldRect } from '@/stitcher/protocol'
 import {
   DEFAULT_SETTINGS,
@@ -160,6 +162,9 @@ export function useStitcher() {
   const [busy, setBusy] = useState<BusyState>(null)
   /** 0..1 while `busy` is 'rebuild'. */
   const [rebuildProgress, setRebuildProgress] = useState(0)
+  const [imageProgress, setImageProgress] = useState<ImageProgress | null>(null)
+  const [eraseCount, setEraseCount] = useState(0)
+  const [eraseTrimmed, setEraseTrimmed] = useState(false)
 
   // Worker lifetime.
   useEffect(() => {
@@ -214,6 +219,16 @@ export function useStitcher() {
           store.full.delete(k)
           store.stale.delete(k)
         }
+        setTilesVersion((v) => v + 1)
+      },
+      erased: (keys, strokes, trimmed) => {
+        for (const k of keys) {
+          store.full.get(k)?.bitmap.close()
+          store.full.delete(k)
+          store.stale.delete(k)
+        }
+        setEraseCount(strokes)
+        setEraseTrimmed(trimmed)
         setTilesVersion((v) => v + 1)
       },
       mask: (bitmap) =>
@@ -458,20 +473,22 @@ export function useStitcher() {
     if (!client || files.length === 0) return null
     setError(null)
     setBusy('images')
+    setImageProgress({ stage: 'read', done: 0, total: files.length })
     try {
       const problems: ImageBatchResult['problems'] = []
       const names: string[] = []
       const bitmaps: ImageBitmap[] = []
-      for (const file of files) {
+      for (const [i, file] of files.entries()) {
         try {
           bitmaps.push(await createImageBitmap(file))
           names.push(file.name)
         } catch {
           problems.push({ name: file.name, reason: 'The browser could not read it as an image.' })
         }
+        setImageProgress({ stage: 'read', done: i + 1, total: files.length })
       }
       if (bitmaps.length === 0) return { total: files.length, placed: 0, skipped: [], hudLearned: false, problems }
-      const result = await client.stitchImages(bitmaps)
+      const result = await client.stitchImages(bitmaps, setImageProgress)
       for (const s of result.skipped) problems.push({ name: names[s.index], reason: s.reason })
       return { ...result, total: files.length, problems }
     } catch (err) {
@@ -479,6 +496,7 @@ export function useStitcher() {
       return null
     } finally {
       setBusy(null)
+      setImageProgress(null)
     }
   }, [])
 
@@ -499,6 +517,16 @@ export function useStitcher() {
     setStatus(null)
   }, [])
   const resetUiMask = useCallback(() => clientRef.current?.resetUiMask(), [])
+
+  const erase = useCallback(async (stroke: EraseStroke): Promise<void> => {
+    try {
+      await clientRef.current?.erase(stroke)
+    } catch (err) {
+      setError(`Erase failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [])
+  const undoErase = useCallback(() => clientRef.current?.undoErase(), [])
+  const resetErase = useCallback(() => clientRef.current?.resetErase(), [])
 
   const requestFullTiles = useCallback((keys: string[]) => {
     const store = tileStore.current
@@ -564,6 +592,12 @@ export function useStitcher() {
     rebuildFromStills,
     busy,
     rebuildProgress,
+    imageProgress,
+    eraseCount,
+    eraseTrimmed,
+    erase,
+    undoErase,
+    resetErase,
     setAssembleFromStills,
     stopCapture,
     clearMap,

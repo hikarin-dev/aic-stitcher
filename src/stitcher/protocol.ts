@@ -1,4 +1,6 @@
 /** Messages exchanged between the UI thread and the stitching worker. */
+import type { EraseStroke } from './erase'
+import type { ImageProgress } from './progress'
 import type { FrameStatus, ImageStitchResult, RebuildResult, StitchSettings } from './stitcher'
 
 export type WorkerRequest =
@@ -20,6 +22,9 @@ export type WorkerRequest =
   | { type: 'rebuild-frame'; id: number; frame: VideoFrame | null }
   | { type: 'settings'; settings: StitchSettings; maxWidth: number }
   | { type: 'clear-map' }
+  | { type: 'erase'; id: number; stroke: EraseStroke }
+  | { type: 'erase-undo' }
+  | { type: 'erase-reset' }
   | { type: 'reset-ui-mask' }
   /** Ask for every tile preview again (e.g. after the viewer remounts). */
   | { type: 'resend-tiles' }
@@ -61,6 +66,8 @@ export type WorkerResponse =
   | { type: 'mask'; bitmap: ImageBitmap }
   | { type: 'full-tiles'; tiles: TilePreview[] }
   | { type: 'frame-done' }
+  | { type: 'images-progress'; id: number; progress: ImageProgress }
+  | { type: 'erased'; id?: number; keys: string[]; strokes: number; trimmed: boolean }
   | { type: 'images-done'; id: number; result: ImageStitchResult }
   /** `result` is null when there were no still frames to rebuild from. */
   | { type: 'rebuilt'; id: number; result: RebuildResult | null }

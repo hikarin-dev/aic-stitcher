@@ -1,3 +1,5 @@
+import type { EraseStroke } from './erase'
+import type { ImageProgress } from './progress'
 import type { TilePreview, WorkerRequest, WorkerResponse, WorldRect } from './protocol'
 import type { FrameStatus, ImageStitchResult, RebuildResult, StitchSettings } from './stitcher'
 
@@ -7,6 +9,7 @@ export interface ClientEvents {
   fullTiles?: (tiles: TilePreview[]) => void
   mask?: (bitmap: ImageBitmap) => void
   streamEnded?: () => void
+  erased?: (keys: string[], strokes: number, trimmed: boolean) => void
   error?: (message: string) => void
 }
 
@@ -18,6 +21,7 @@ export class StitcherClient {
   /** Requests awaiting the worker's answer (exports, image batches, rebuilds). */
   private pending = new Map<number, { resolve: (r: never) => void; reject: (e: Error) => void }>()
   private frameWaiter: (() => void) | null = null
+  private imageProgress = new Map<number, (progress: ImageProgress) => void>()
   /** While a rebuild runs: how it gets frames again, and who hears about its progress. */
   private fetchFrame: ((key: number) => Promise<VideoFrame | null>) | null = null
   private rebuildProgress: ((progress: number) => void) | null = null
@@ -37,12 +41,25 @@ export class StitcherClient {
   }
 
   /** Stitches still images (screenshots) into the map. The bitmaps are consumed. */
-  stitchImages(images: ImageBitmap[]): Promise<ImageStitchResult> {
+  stitchImages(images: ImageBitmap[], onProgress?: (progress: ImageProgress) => void): Promise<ImageStitchResult> {
     const id = this.nextRequestId++
+    if (onProgress) this.imageProgress.set(id, onProgress)
     return new Promise<ImageStitchResult>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (r: never) => void, reject })
       this.send({ type: 'images', id, images }, images)
-    })
+    }).finally(() => this.imageProgress.delete(id))
+  }
+
+  erase(stroke: EraseStroke): Promise<void> {
+    return this.request((id) => ({ type: 'erase', id, stroke }))
+  }
+
+  undoErase(): void {
+    this.send({ type: 'erase-undo' })
+  }
+
+  resetErase(): void {
+    this.send({ type: 'erase-reset' })
   }
 
   /**
@@ -90,6 +107,13 @@ export class StitcherClient {
         break
       case 'export-preview':
         this.settle<ExportPreview>(msg.id, { bitmap: msg.bitmap, bounds: msg.bounds })
+        break
+      case 'images-progress':
+        this.imageProgress.get(msg.id)?.(msg.progress)
+        break
+      case 'erased':
+        this.events.erased?.(msg.keys, msg.strokes, msg.trimmed)
+        if (msg.id !== undefined) this.settle<void>(msg.id, undefined)
         break
       case 'images-done':
         this.settle<ImageStitchResult>(msg.id, msg.result)

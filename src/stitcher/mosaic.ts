@@ -1,4 +1,5 @@
 import { boxSum } from './image'
+import { EraseHistory, type EraseStroke } from './erase'
 import { MinCut } from './mincut'
 
 export const TILE_SHIFT = 9
@@ -49,6 +50,7 @@ export const SHARP_Q = 190
 export interface Tile {
   tx: number
   ty: number
+  erased?: Uint8Array
   /**
    * Detail layer: the colour as it was captured (little-endian ABGR words, alpha 255
    * where covered), with that frame's lighting still in it. See `shade`.
@@ -409,12 +411,47 @@ export class Mosaic {
   private dirty = new Set<number>()
   /** Tiles whose thumbnail needs recomputing. */
   private thumbDirty = new Set<number>()
+  private history = new EraseHistory()
 
   get isEmpty(): boolean {
     return this.tiles.size === 0
   }
 
+  get eraseCount(): number {
+    return this.history.count
+  }
+
+  get eraseTrimmed(): boolean {
+    return this.history.trimmed
+  }
+
+  get eraseRevision(): number {
+    return this.history.revision
+  }
+
+  erase(stroke: EraseStroke): Tile[] {
+    return this.touchTiles(this.history.erase(stroke, (tx, ty) => this.getTile(tx, ty)))
+  }
+
+  undoErase(): Tile[] {
+    return this.touchTiles(this.history.undo())
+  }
+
+  resetErase(): Tile[] {
+    return this.touchTiles(this.history.undoAll())
+  }
+
+  forgetErased(): void {
+    this.history.forget(this.tiles.values())
+  }
+
+  private touchTiles(tiles: Tile[]): Tile[] {
+    for (const t of tiles) this.touch(t)
+    return tiles
+  }
+
   clear(): void {
+    this.forgetErased()
     this.tiles.clear()
     this.dirty.clear()
     this.thumbDirty.clear()
@@ -716,6 +753,7 @@ export class Mosaic {
             const [wx, wy] = at(j)
             const t = tileAt(wx, wy, true)!
             const ti = (wy & TILE_MASK) * TILE_SIZE + (wx & TILE_MASK)
+            if (t.erased?.[ti]) continue
             t.raw32[ti] = 0xff000000 | (bl << 16) | (g << 8) | r
             // Interpolating colour and shade together keeps the lighting ratio of both ends.
             t.shade[ti] = Math.max(1, Math.round(shade[start - 1] * (1 - f) + shade[end] * f))

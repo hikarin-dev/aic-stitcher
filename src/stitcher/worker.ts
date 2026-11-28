@@ -7,6 +7,7 @@
  * focus, and Chrome throttles timers / rAF on hidden pages but not worker streams).
  */
 import { CONF_SIZE, TILE_SIZE, type Tile } from './mosaic'
+import type { ImageProgress } from './progress'
 import type { TilePreview, WorkerRequest, WorkerResponse, WorldRect } from './protocol'
 import { DEFAULT_KEYFRAME_BYTES } from './stills'
 import { DEFAULT_SETTINGS, Stitcher, type FrameStatus, type StillImage } from './stitcher'
@@ -225,6 +226,7 @@ function stitchFrame(read: ReadFrame, refetchKey?: number): void {
 /** Everything the UI shows about the map, after an operation that was not a frame. */
 function postMapState(): void {
   postTiles(stitcher.mosaic.takeDirty())
+  postErased([])
   // The status sent here is fresh, so a held-back one is out of date.
   pendingStatus = null
   const status = stitcher.idleStatus()
@@ -233,7 +235,9 @@ function postMapState(): void {
 
 function stitchImages(id: number, bitmaps: ImageBitmap[]): void {
   const images: StillImage[] = []
-  for (const bitmap of bitmaps) {
+  const report = (progress: ImageProgress) => post({ type: 'images-progress', id, progress })
+  for (const [i, bitmap] of bitmaps.entries()) {
+    report({ stage: 'prepare', done: i, total: bitmaps.length })
     const { w, h } = processingSize(bitmap.width, bitmap.height)
     const canvas = new OffscreenCanvas(w, h)
     const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false })!
@@ -245,7 +249,10 @@ function stitchImages(id: number, bitmaps: ImageBitmap[]): void {
     // The first image decides the size for the rest of a new map.
     if (!lockedSize && stitcher.mosaic.isEmpty) lockedSize = { w, h }
   }
-  const result = stitcher.stitchImages(images)
+  const result = stitcher.stitchImages(images, (progress) => {
+    report(progress)
+    if (progress.stage === 'draw') postTiles(stitcher.mosaic.takeDirty())
+  })
   if (stitcher.mosaic.isEmpty) lockedSize = null
   postMapState()
   post({ type: 'images-done', id, result })
@@ -409,10 +416,24 @@ async function postFullTiles(keys: Array<[number, number]>): Promise<void> {
     if (!t) continue
     // A fresh buffer per tile: the bitmap is decoded asynchronously.
     const pixels = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4)
-    stitcher.mosaic.renderTile(t, new Uint32Array(pixels.buffer))
-    out.push({ tx, ty, bitmap: await createImageBitmap(new ImageData(pixels, TILE_SIZE, TILE_SIZE)) })
+    let bitmap: ImageBitmap | null = null
+    let revision: number
+    do {
+      bitmap?.close()
+      revision = stitcher.mosaic.eraseRevision
+      stitcher.mosaic.renderTile(t, new Uint32Array(pixels.buffer))
+      bitmap = await createImageBitmap(new ImageData(pixels, TILE_SIZE, TILE_SIZE))
+    } while (revision !== stitcher.mosaic.eraseRevision)
+    out.push({ tx, ty, bitmap })
   }
   post({ type: 'full-tiles', tiles: out }, out.map((t) => t.bitmap))
+}
+
+function postErased(tiles: Tile[], id?: number): void {
+  postTiles(tiles)
+  const keys = tiles.map((t) => `${t.tx},${t.ty}`)
+  const { eraseCount: strokes, eraseTrimmed: trimmed } = stitcher.mosaic
+  post({ type: 'erased', id, keys, strokes, trimmed })
 }
 
 function fillMapGaps(maxGap: number): void {
@@ -558,6 +579,20 @@ scope.onmessage = (event) => {
     case 'clear-map':
       stitcher.clearMap()
       postTiles([], true)
+      postErased([])
+      break
+    case 'erase':
+      try {
+        postErased(stitcher.mosaic.erase(msg.stroke), msg.id)
+      } catch (err) {
+        post({ type: 'export-failed', id: msg.id, message: err instanceof Error ? err.message : String(err) })
+      }
+      break
+    case 'erase-undo':
+      postErased(stitcher.mosaic.undoErase())
+      break
+    case 'erase-reset':
+      postErased(stitcher.mosaic.resetErase())
       break
     case 'reset-ui-mask':
       stitcher.resetUiMask()

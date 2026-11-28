@@ -12,6 +12,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useStitcher } from '@/hooks/useStitcher'
 import { supportsScreenCapture } from '@/stitcher/capture'
 import type { ExportPreview } from '@/stitcher/client'
+import { imageProgressFraction, imageProgressLabel } from '@/stitcher/progress'
 import type { WorldRect } from '@/stitcher/protocol'
 
 const FRAME_COLOR = 'rgb(250 204 21)'
@@ -60,7 +61,10 @@ export default function App() {
   }
   const working = api.busy !== null
   // A recording being read, or the map being assembled from its still frames.
-  const progress = videoProgress ?? (api.busy === 'rebuild' ? api.rebuildProgress : null)
+  const imageProgress = api.busy === 'images' ? api.imageProgress : null
+  const progress =
+    videoProgress ??
+    (api.busy === 'rebuild' ? api.rebuildProgress : imageProgress ? imageProgressFraction(imageProgress) : null)
   const paused = preferences.settings.paused
   const hasMap = tileCount > 0
   const frame = capturing && status ? { x: status.x, y: status.y, w: status.width, h: status.height } : null
@@ -172,13 +176,15 @@ export default function App() {
         {progress !== null && (
           <div className="flex items-center gap-3 border-b px-4 py-1.5 text-xs text-muted-foreground">
             <span className="shrink-0">
-              {api.busy === 'rebuild' || api.videoPass === 'assemble'
-                ? 'Assembling the map from its still frames'
-                : paused
-                  ? 'Paused'
-                  : api.videoPass === 'start'
-                    ? 'Filling in the start (used for HUD detection)'
-                    : 'Stitching recording'}
+              {imageProgress
+                ? imageProgressLabel(imageProgress)
+                : api.busy === 'rebuild' || api.videoPass === 'assemble'
+                  ? 'Assembling the map from its still frames'
+                  : paused
+                    ? 'Paused'
+                    : api.videoPass === 'start'
+                      ? 'Filling in the start (used for HUD detection)'
+                      : 'Stitching recording'}
             </span>
             <Progress value={progress * 100} className="flex-1" />
             <span className="w-9 shrink-0 text-right tabular-nums">{Math.round(progress * 100)}%</span>
@@ -277,9 +283,27 @@ export default function App() {
               frame={frame}
               frameColor={FRAME_COLOR}
               onNeedFullTiles={api.requestFullTiles}
+              canErase={hasMap && !working && !(videoProgress !== null && api.videoPass === 'assemble')}
+              eraseCount={api.eraseCount}
+              eraseTrimmed={api.eraseTrimmed}
+              onErase={api.erase}
+              onUndoErase={api.undoErase}
+              onResetErase={api.resetErase}
               className="absolute inset-0"
             />
-            {!hasMap && (
+            {!hasMap && imageProgress && (
+              <Overlay>
+                <h2 className="mb-2 font-heading text-base font-semibold">Stitching your screenshots…</h2>
+                <p className="mb-3 text-muted-foreground">{imageProgressLabel(imageProgress)}</p>
+                <div className="flex w-64 max-w-full items-center gap-3">
+                  <Progress value={imageProgressFraction(imageProgress) * 100} className="flex-1" />
+                  <span className="w-9 shrink-0 text-right text-xs tabular-nums">
+                    {Math.round(imageProgressFraction(imageProgress) * 100)}%
+                  </span>
+                </div>
+              </Overlay>
+            )}
+            {!hasMap && !imageProgress && (
               <HowTo
                 capturing={capturing}
                 fromFile={videoProgress !== null}
