@@ -1589,7 +1589,8 @@ export class Stitcher {
     // ---- 3. draw them, largest contribution first
     const placed = fresh.filter((m) => m.pos)
     const drawn = redraw ? members.filter((m) => m.pos) : placed
-    this.mosaic.forgetErased()
+    // Adding to the map keeps the erase history: undo only restores pixels nothing
+    // new has been drawn on. A redraw starts over, and clear() forgets it.
     if (redraw) {
       this.mosaic.clear()
       this.keyframes.clear()
